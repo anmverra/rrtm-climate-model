@@ -291,5 +291,5 @@ try:
             ax_f.plot(data["sw_up"], data["z_bounds"], color="gold", linestyle="--", linewidth=1.8, label="SW Up")
             ax_f.plot(data["lw_up"], data["z_bounds"], color="royalblue", linewidth=1.8, label="LW Up")
             ax_f.plot(data["lw_down"], data["z_bounds"], color="teal", linestyle="--", linewidth=1.8, label="LW Down")
-            ax_f.set_title("Radiative Fluxes (W/m²)", fontsize=9.5)
-            ax_f.set_xlabel("W/m²
+            ax_f.set_title("Radiative Fluxes (W/m^2)", fontsize=9.5)
+            ax_f.set_xlabel("W/m^2", fontsize=8.5)
