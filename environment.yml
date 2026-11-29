@@ -1,0 +1,10 @@
+name: rrtm-fyp
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - streamlit
+  - climlab
+  - numpy
+  - pandas
+  - matplotlib
