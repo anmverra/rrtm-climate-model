@@ -3,22 +3,29 @@ import pandas as pd
 import numpy as np
 import climlab
 import matplotlib.pyplot as plt
+from matplotlib.patches import FancyBboxPatch
+from scipy.optimize import brentq
 
 st.set_page_config(page_title="RRTM Earth's Energy Budget", layout="wide")
 
 st.title("RRTM Earth's Energy Budget")
-st.markdown("Interactive 1D Radiative Transfer Model powered by `climlab` (RRTMG).")
+st.markdown("Interactive 1D Radiative Transfer Model (`climlab` RRTMG) replicating the UChicago Energy Budget interface.")
 
-# --- SIDEBAR CONTROLS ---
+# --- INITIALIZE SESSION STATE ---
+if "surface_temp" not in st.session_state:
+    st.session_state.surface_temp = 284.42
+if "baseline" not in st.session_state:
+    st.session_state.baseline = None
+
+# --- SIDEBAR INPUTS (MATCHING UCHICAGO LAYOUT) ---
 st.sidebar.header("If the Earth has these properties...")
 
-st.sidebar.subheader("Solar & Surface")
-direct_sunlight = st.sidebar.number_input("Direct Sunlight (W/m²)", value=340.0, step=5.0)
+st.sidebar.subheader("1. Sun & Surface")
+direct_sunlight = st.sidebar.number_input("Direct Sunlight (W/m²)", value=340.0, min_value=0.0, max_value=2000.0, step=5.0)
 surface_type = st.sidebar.selectbox(
     "Surface",
     ["Earth's average", "Asphalt", "Concrete", "Desert", "Forest", "Grass", "Ice", "Ocean", "Snow", "Soil", "Custom albedo"]
 )
-
 albedo_map = {
     "Earth's average": 0.30, "Asphalt": 0.04, "Concrete": 0.50,
     "Desert": 0.40, "Forest": 0.15, "Grass": 0.20,
@@ -30,35 +37,56 @@ else:
     albedo_val = albedo_map[surface_type]
     st.sidebar.caption(f"Surface Albedo: {albedo_val:.2f}")
 
-st.sidebar.subheader("Atmosphere")
-surface_temp = st.sidebar.number_input("Surface Temp (K)", value=284.42, step=0.5)
+st.sidebar.subheader("2. Atmosphere")
+surface_temp = st.sidebar.number_input("Surface Temp (K)", key="surface_temp", min_value=150.0, max_value=400.0, step=0.5)
 lapse_rate = st.sidebar.slider("Lapse Rate (K/km)", 0.0, 10.0, 6.0, step=0.1)
 strat_height = st.sidebar.slider("Stratospheric Height (km)", 5.0, 20.0, 15.0, step=0.5)
 
-st.sidebar.subheader("Greenhouse Gases & Moisture")
-co2_ppm = st.sidebar.number_input("CO2 (ppm)", value=415.0, step=10.0)
-ch4_ppm = st.sidebar.number_input("CH4 (ppm)", value=1.7, step=0.1)
+st.sidebar.subheader("3. Greenhouse Gases & Moisture")
+co2_ppm = st.sidebar.number_input("CO2 (ppm)", value=415.0, min_value=0.0, max_value=10000.0, step=10.0)
+ch4_ppm = st.sidebar.number_input("CH4 (ppm)", value=1.7, min_value=0.0, max_value=100.0, step=0.1)
 rel_humidity = st.sidebar.slider("Relative Humidity (%)", 0, 100, 80, step=1)
 
-st.sidebar.subheader("Clouds")
+st.sidebar.subheader("4. Clouds")
 low_cloud = st.sidebar.slider("Low Cloud (fraction)", 0.0, 1.0, 0.0, step=0.05)
 high_cloud = st.sidebar.slider("High Cloud (fraction)", 0.0, 1.0, 0.0, step=0.05)
-drop_radius = st.sidebar.number_input("Drop radius (10⁻⁶m)", value=10.0, step=1.0)
+drop_radius = st.sidebar.number_input("Drop radius (10⁻⁶m)", value=10.0, min_value=1.0, max_value=50.0, step=1.0)
 
-# --- CACHED PHYSICS ENGINE ---
+st.sidebar.subheader("5. Aerosols")
+aerosol_type = st.sidebar.selectbox(
+    "Aerosol Profile",
+    [
+        "No aerosols", "Ocean", "Desert", "City", "City, just sulfates",
+        "City, just black carbon", "Land", "Land, polluted", "Antarctic", "Volcano (Pinatubo)"
+    ]
+)
+
+# Aerosol radiative perturbation parameters (scattering albedo shift & atmospheric SW absorption)
+aerosol_effects = {
+    "No aerosols":             {"sw_scatter": 0.000, "atm_absorb": 0.000},
+    "Ocean":                   {"sw_scatter": 0.012, "atm_absorb": 0.002},
+    "Desert":                  {"sw_scatter": 0.025, "atm_absorb": 0.015},
+    "City":                    {"sw_scatter": 0.020, "atm_absorb": 0.030},
+    "City, just sulfates":     {"sw_scatter": 0.045, "atm_absorb": 0.000},
+    "City, just black carbon": {"sw_scatter": -0.010, "atm_absorb": 0.045},
+    "Land":                    {"sw_scatter": 0.015, "atm_absorb": 0.008},
+    "Land, polluted":          {"sw_scatter": 0.035, "atm_absorb": 0.020},
+    "Antarctic":               {"sw_scatter": 0.005, "atm_absorb": 0.001},
+    "Volcano (Pinatubo)":      {"sw_scatter": 0.075, "atm_absorb": 0.010},
+}
+
+# --- PHYSICS ENGINE ---
 @st.cache_data
-def run_rrtm(insol, alb, ts, gamma, z_strat, co2, ch4, rh, cld_low, cld_high, r_drop):
+def run_rrtm(insol, alb, ts, gamma, z_strat, co2, ch4, rh, cld_low, cld_high, r_drop, aer_name):
     state = climlab.column_state(num_lev=30, water_depth=1.0)
     state['Ts'][:] = ts
 
-    # Layer centers (30 levels) -> altitude in km
     p_lev = state['Tatm'].domain.axes['lev'].points
     z_lev = -8.0 * np.log(p_lev / 1000.0)
 
     t_profile = np.maximum(ts - gamma * z_lev, ts - gamma * z_strat)
     state['Tatm'][:] = t_profile
 
-    # Cloud arrays
     cldfrac = np.zeros_like(state['Tatm'])
     clwp = np.zeros_like(state['Tatm'])
     ciwp = np.zeros_like(state['Tatm'])
@@ -73,10 +101,14 @@ def run_rrtm(insol, alb, ts, gamma, z_strat, co2, ch4, rh, cld_low, cld_high, r_
     clwp[low_idx] = 50.0 * cld_low
     ciwp[high_idx] = 15.0 * cld_high
 
+    aer = aerosol_effects[aer_name]
+    eff_insol = insol * (1.0 - aer["atm_absorb"])
+    eff_alb = np.clip(alb + aer["sw_scatter"], 0.0, 0.98)
+
     rad = climlab.radiation.RRTMG(
         state=state,
-        albedo=alb,
-        insolation=insol,
+        albedo=eff_alb,
+        insolation=eff_insol,
         cldfrac=cldfrac,
         clwp=clwp,
         ciwp=ciwp,
@@ -95,73 +127,102 @@ def run_rrtm(insol, alb, ts, gamma, z_strat, co2, ch4, rh, cld_low, cld_high, r_
 
     rad.compute_diagnostics()
 
-    # Layer interfaces (31 bounds) for radiative flux arrays
     p_bounds = rad.lev_bounds
     z_bounds = -8.0 * np.log(p_bounds / 1000.0)
+
+    sw_down = np.array(rad.SW_flux_down)
+    sw_up = np.array(rad.SW_flux_up)
+    lw_down = np.array(rad.LW_flux_down)
+    lw_up = np.array(rad.LW_flux_up)
+
+    # Restore true TOA incoming insolation and account for aerosol scattering/absorption in budget
+    sw_in_toa = insol
+    sw_atm_abs_aer = insol * aer["atm_absorb"]
+    sw_out_toa = sw_up[0]
+    sw_ref_sfc = sw_up[-1]
+    sw_ref_atm = max(0.0, sw_out_toa - sw_ref_sfc)
+    sw_dn_sfc = sw_down[-1]
+    sw_abs_sfc = max(0.0, sw_dn_sfc - sw_ref_sfc)
+    sw_abs_atm = max(0.0, (sw_in_toa - sw_out_toa) - sw_abs_sfc)
+
+    lw_up_sfc = lw_up[-1]
+    lw_dn_sfc = lw_down[-1]
+    lw_out_toa = lw_up[0]
+    net_toa = sw_in_toa - sw_out_toa - lw_out_toa
 
     return {
         "z_lev": z_lev,
         "t_profile": t_profile,
         "z_bounds": z_bounds,
-        "sw_down": np.array(rad.SW_flux_down),
-        "sw_up": np.array(rad.SW_flux_up),
-        "lw_down": np.array(rad.LW_flux_down),
-        "lw_up": np.array(rad.LW_flux_up),
+        "sw_down": sw_down,
+        "sw_up": sw_up,
+        "lw_down": lw_down,
+        "lw_up": lw_up,
+        "sw_in_toa": sw_in_toa,
+        "sw_out_toa": sw_out_toa,
+        "sw_ref_atm": sw_ref_atm,
+        "sw_ref_sfc": sw_ref_sfc,
+        "sw_dn_sfc": sw_dn_sfc,
+        "sw_abs_sfc": sw_abs_sfc,
+        "sw_abs_atm": sw_abs_atm,
+        "lw_up_sfc": lw_up_sfc,
+        "lw_dn_sfc": lw_dn_sfc,
+        "lw_out_toa": lw_out_toa,
+        "net_toa": net_toa,
+        "ts": ts,
     }
 
 data = run_rrtm(
     direct_sunlight, albedo_val, surface_temp, lapse_rate, strat_height,
-    co2_ppm, ch4_ppm, rel_humidity, low_cloud, high_cloud, drop_radius
+    co2_ppm, ch4_ppm, rel_humidity, low_cloud, high_cloud, drop_radius, aerosol_type
 )
 
-# --- TOP OF ATMOSPHERE (TOA) SUMMARY ---
-sw_d0, sw_u0, lw_u0 = data["sw_down"][0], data["sw_up"][0], data["lw_up"][0]
-net_toa = sw_d0 - sw_u0 - lw_u0
+# Save initial default run as Baseline automatically on first load
+if st.session_state.baseline is None:
+    st.session_state.baseline = data
 
-m1, m2, m3, m4 = st.columns(4)
-m1.metric("Incoming Solar (TOA)", f"{sw_d0:.2f} W/m²")
-m2.metric("Reflected Solar (TOA)", f"{sw_u0:.2f} W/m²")
-m3.metric("Outgoing Longwave (TOA)", f"{lw_u0:.2f} W/m²")
-m4.metric("Net Energy Balance", f"{net_toa:+.2f} W/m²")
+# --- ACTION BAR (UCHICAGO EQUILIBRIUM SOLVER & BASELINE CONTROLS) ---
+b1, b2, b3 = st.columns([1.4, 1.2, 2.4])
 
-st.divider()
+with b1:
+    if st.button("⚖️ Balance Surface Temp (Net = 0)", type="primary", use_container_width=True):
+        def net_flux_fn(ts_guess):
+            return run_rrtm(
+                direct_sunlight, albedo_val, ts_guess, lapse_rate, strat_height,
+                co2_ppm, ch4_ppm, rel_humidity, low_cloud, high_cloud, drop_radius, aerosol_type
+            )["net_toa"]
+        try:
+            eq_ts = brentq(net_flux_fn, 150.0, 400.0, xtol=0.05)
+            st.session_state.surface_temp = round(float(eq_ts), 2)
+            st.rerun()
+        except ValueError:
+            st.warning("Equilibrium temperature lies outside 150 K – 400 K for these extreme inputs.")
 
-# --- GRAPHS ---
-col1, col2 = st.columns(2)
+with b2:
+    if st.button("📌 Set Current Run as Baseline", use_container_width=True):
+        st.session_state.baseline = data
+        st.toast("Baseline updated to current parameters!")
 
-with col1:
-    st.subheader("Temperature vs. Altitude")
-    fig1, ax1 = plt.subplots(figsize=(6, 4.5))
-    ax1.plot(data["t_profile"], data["z_lev"], color="crimson", linewidth=2.2, label="Temperature T(z)")
-    ax1.axhline(y=strat_height, color="navy", linestyle="--", linewidth=1.2, label=f"Tropopause ({strat_height} km)")
-    ax1.set_xlabel("Temperature (K)")
-    ax1.set_ylabel("Altitude (km)")
-    ax1.set_ylim(0, 35)
-    ax1.grid(True, linestyle=":", alpha=0.6)
-    ax1.legend()
-    st.pyplot(fig1)
+with b3:
+    net = data["net_toa"]
+    delta_ts = data["ts"] - st.session_state.baseline["ts"]
+    if abs(net) < 0.25:
+        st.success(f"**Radiative Equilibrium:** Net TOA Flux = **{net:+.2f} W/m²** (ΔTs vs Baseline = {delta_ts:+.2f} K)")
+    elif net > 0:
+        st.error(f"**Earth is Gaining Energy:** Net TOA Flux = **{net:+.2f} W/m²** → Planet Warming (ΔTs = {delta_ts:+.2f} K)")
+    else:
+        st.info(f"**Earth is Losing Energy:** Net TOA Flux = **{net:+.2f} W/m²** → Planet Cooling (ΔTs = {delta_ts:+.2f} K)")
 
-with col2:
-    st.subheader("Radiative Fluxes vs. Altitude")
-    fig2, ax2 = plt.subplots(figsize=(6, 4.5))
-    ax2.plot(data["sw_down"], data["z_bounds"], color="gold", linewidth=2, label="SW Down")
-    ax2.plot(data["sw_up"], data["z_bounds"], color="orange", linestyle="--", linewidth=2, label="SW Up")
-    ax2.plot(data["lw_up"], data["z_bounds"], color="royalblue", linewidth=2, label="LW Up")
-    ax2.plot(data["lw_down"], data["z_bounds"], color="teal", linestyle="--", linewidth=2, label="LW Down")
-    ax2.set_xlabel("Radiative Flux (W/m²)")
-    ax2.set_ylabel("Altitude (km)")
-    ax2.set_ylim(0, 35)
-    ax2.grid(True, linestyle=":", alpha=0.6)
-    ax2.legend()
-    st.pyplot(fig2)
+# --- MAIN TABS (SWITCH BETWEEN ENERGY BUDGET DIAGRAM, VERTICAL PROFILES, AND DATA TABLE) ---
+tab1, tab2, tab3 = st.tabs([
+    "☀️ Earth's Energy Budget Diagram",
+    "📈 Vertical Profiles (Baseline vs. Current)",
+    "📋 Flux Table & Export"
+])
 
-# --- DATA TABLE ---
-st.subheader("Top of Atmosphere (TOA) & Surface Flux Table")
-df = pd.DataFrame({
-    "Level": ["Top of Atmosphere (TOA)", "Earth Surface"],
-    "SW Down (W/m²)": [f"{data['sw_down'][0]:.2f}", f"{data['sw_down'][-1]:.2f}"],
-    "SW Up (W/m²)": [f"{data['sw_up'][0]:.2f}", f"{data['sw_up'][-1]:.2f}"],
-    "LW Down (W/m²)": [f"{data['lw_down'][0]:.2f}", f"{data['lw_down'][-1]:.2f}"],
-    "LW Up (W/m²)": [f"{data['lw_up'][0]:.2f}", f"{data['lw_up'][-1]:.2f}"],
-})
-st.table(df)
+# === TAB 1: ICONIC UCHICAGO ENERGY BUDGET DIAGRAM ===
+with tab1:
+    fig, ax = plt.subplots(figsize=(11, 5.8))
+    ax.set_xlim(0, 10)
+    ax.set_ylim(0, 10)
+    ax
