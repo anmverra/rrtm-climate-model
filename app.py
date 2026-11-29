@@ -9,7 +9,7 @@ from scipy.optimize import brentq
 st.set_page_config(page_title="RRTM Earth's Energy Budget", layout="wide")
 
 st.title("RRTM Earth's Energy Budget")
-st.caption("1D Radiative Transfer Model (climlab RRTMG) - Single-Page UChicago Layout")
+st.caption("1D Radiative Transfer Model (climlab RRTMG)")
 
 if "surface_temp" not in st.session_state:
     st.session_state.surface_temp = 284.42
