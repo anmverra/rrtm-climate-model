@@ -3,4 +3,8 @@ climlab
 numpy
 pandas
 matplotlib
+xarray
+scipy
+pooch
+netcdf4
 git+https://github.com/climlab/climlab-rrtmg.git
