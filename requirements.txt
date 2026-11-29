@@ -7,4 +7,5 @@ xarray
 scipy
 pooch
 netcdf4
+six
 git+https://github.com/climlab/climlab-rrtmg.git
