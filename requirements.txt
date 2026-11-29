@@ -1,0 +1,6 @@
+streamlit
+climlab
+numpy
+pandas
+matplotlib
+git+https://github.com/climlab/climlab-rrtmg.git
